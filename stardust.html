@@ -9,7 +9,7 @@
 *{box-sizing:border-box}
 html,body,main{width:100%;height:100%;margin:0;background:#080511;overflow:hidden;color:#fff;font-family:system-ui,sans-serif}
 main{position:relative;isolation:isolate}
-#stage{position:absolute;top:50%;left:50%;width:min(100vw,177.77778vh);aspect-ratio:16/9;transform:translate(-50%,-50%);cursor:pointer}
+#stage{position:absolute;top:50%;left:50%;width:min(100%,213.333333vh);height:100%;transform:translate(-50%,-50%);cursor:pointer}
 canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #lights{background:radial-gradient(ellipse 60% 85% at 52% 66%,#150d24,#080511)}
 #art{touch-action:manipulation}
@@ -43,11 +43,16 @@ input::-moz-range-thumb{background:white;border:0;border-radius:50%;width:9px;he
 @media(prefers-reduced-motion:reduce){#unwrap,#whisper{transition:none}}
 #welcome{background:transparent}
 @media(max-aspect-ratio: 3/2){
+ #stage{height:56.25vw}
  #horizon,#stage{background:radial-gradient(ellipse 88% 47% at 52% 53%,#180e2c,#080511) center / 100vw 100vh no-repeat!important}
  #lights{background:transparent!important}
  #lights{mask-image:linear-gradient(transparent,#000 13%,#000 86%,transparent);-webkit-mask-image:linear-gradient(transparent,#000 13%,#000 86%,transparent)}
 }
-@media(min-aspect-ratio: 3/2){#horizon{display:none}}
+@media(min-aspect-ratio: 3/2){
+ #horizon{display:none}
+ #stage{height:100%}
+ #lights{mask-image:none;-webkit-mask-image:none}
+}
 #screen nav,#screen input{transition:opacity .68s ease}
 #screen.waiting nav,#screen.waiting input{opacity:0}
 #screen:not(.waiting) nav{opacity:1}
@@ -165,7 +170,7 @@ input::-moz-range-thumb{background:white;border:0;border-radius:50%;width:9px;he
 </main>
 <script>
 'use strict';
-// The entire scene uses the original 1920 × 1080 design coordinates.
+// Extra sky surrounds the original 1920 x 1080 composition. Both axes share one scale.
 const $=id=>document.getElementById(id);
 const {PI,sin,cos,sqrt,exp,abs,min,max,pow}=Math, tau=2*PI;
 const cx=992,cy=736,duration=848/60,screenLayer=$('lights'),art=$('art'),c=art.getContext('2d');
@@ -175,10 +180,23 @@ let seed=421954;
 function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296}
 const normal=()=>sqrt(-2*Math.log(1-rand()))*cos(tau*rand());
 const data=(n,k)=>Array.from({length:n},()=>Array.from({length:k},rand));
+let viewW=1920,viewH=1080,padX=0,padY=0,footroom=0;
+function fitStage(){
+ const rect=$('stage').getBoundingClientRect();
+ if(!rect.width||!rect.height)return;
+ const scale=min(rect.width/1920,rect.height/1080);
+ const w=Math.round(rect.width/scale),h=Math.round(rect.height/scale);
+ // Leave space under the paws even at small window sizes.
+ footroom=rect.width/rect.height>=1.499?min(85,max(0,32/scale-44)):0;
+ if(w===viewW&&h===viewH)return;
+ viewW=w;viewH=h;padX=(w-1920)*.5;padY=(h-1080)*.5;
+ art.width=w;art.height=h;c.setTransform(1,0,0,1,padX,padY);
+ light.resize(w,h);
+}
 const points=new Float32Array(245000*6);
 let used=0;
 function dot(x,y,s,r,g,b){
- if(x<-s*4||x>1920+s*4||y<-s*4||y>1080+s*4||s<=0)return;
+ if(x< -padX-s*4||x>1920+padX+s*4||y< -padY-s*4||y>1080+padY+s*4||s<=0)return;
  points[used++]=x;points[used++]=y;points[used++]=s;
  points[used++]=r;points[used++]=g;points[used++]=b;
 }
@@ -200,8 +218,9 @@ function lightsRenderer(canvas){
  varying mediump vec3 light;
  varying mediump float ratio;
  uniform float scale;
+ uniform vec2 halfView;
  void main(){
-  gl_Position=vec4(position.xy/vec2(960.,-540.)+vec2(-1.,1.),0.,1.);
+  gl_Position=vec4((position.xy-vec2(960.,540.))/halfView,0.,1.);
   float s=position.z*scale;
   float radius=max(s,0.55);
   gl_PointSize=ceil(7.*radius);
@@ -225,11 +244,17 @@ function lightsRenderer(canvas){
  for(const [name,off] of [['position',0],['energy',12]]){
   const idx=gl.getAttribLocation(program,name);gl.enableVertexAttribArray(idx);gl.vertexAttribPointer(idx,3,gl.FLOAT,false,24,off);
  }
- gl.uniform1f(gl.getUniformLocation(program,'scale'),canvas.width/1920);
- gl.viewport(0,0,canvas.width,canvas.height);
+ gl.uniform1f(gl.getUniformLocation(program,'scale'),1);
+ const span=gl.getUniformLocation(program,'halfView');
+ function resize(w,h){
+  if(canvas.width!==w)canvas.width=w;
+  if(canvas.height!==h)canvas.height=h;
+  gl.viewport(0,0,w,h);gl.uniform2f(span,w*.5,-h*.5)
+ }
+ resize(viewW,viewH);
  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_COLOR);
  gl.clearColor(0,0,0,1);canvas.style.mixBlendMode='screen';
- return {fast:true,paint(){
+ return {fast:true,resize,paint(){
   gl.clear(gl.COLOR_BUFFER_BIT);
   gl.bufferSubData(gl.ARRAY_BUFFER,0,points.subarray(0,used));
   gl.drawArrays(gl.POINTS,0,used/6);
@@ -237,14 +262,20 @@ function lightsRenderer(canvas){
 }
 // Reduced-resolution CPU rendering for browsers without hardware acceleration.
 function software(canvas){
- const w=canvas.width=1152,h=canvas.height=648,ctx=canvas.getContext('2d');
- const img=ctx.createImageData(w,h),acc=new Float32Array(w*h*3),lut=Float32Array.from({length:1024},(_,j)=>exp(-j/128)+.052*exp(-j/570));
+ const ctx=canvas.getContext('2d');
+ let w,h,img,acc;
+ function resize(width,height){
+  w=canvas.width=Math.round(width*.6);h=canvas.height=Math.round(height*.6);
+  img=ctx.createImageData(w,h);acc=new Float32Array(w*h*3)
+ }
+ resize(viewW,viewH);
+ const lut=Float32Array.from({length:1024},(_,j)=>exp(-j/128)+.052*exp(-j/570));
  const tone=Uint8Array.from({length:4096},(_,i)=>255.5-255*exp(-i/512));
  canvas.style.mixBlendMode='screen';
- return {fast:false,paint(){
+ return {fast:false,resize,paint(){
   acc.fill(0);
   for(let i=0;i<used;i+=6){
-   let x=points[i]*.6,y=points[i+1]*.6,s=points[i+2]*.6,boost=min(1,s*s/.25);
+   let x=(points[i]+padX)*.6,y=(points[i+1]+padY)*.6,s=points[i+2]*.6,boost=min(1,s*s/.25);
    s=max(.5,s);let f=64/(s*s),r=points[i+3]*boost,g=points[i+4]*boost,b=points[i+5]*boost;
    const x0=max(0,Math.floor(x-3*s)),x1=min(w,x+3*s),y1=min(h,y+3*s);
    for(let j=max(0,Math.floor(y-3*s));j<y1;j++){
@@ -266,8 +297,9 @@ const light=lightsRenderer(screenLayer);
 const sky=data(2860,8),snow=data(20,6),shell=data(181,6);
 for(let q of snow)if(q[0]>.452&&q[0]<.624)q[0]+=q[0]>.529?.17:-.195;
 function stars(t,d){
+ const sw=viewW+140,sh=viewH+160;
  for(let i=0;i<sky.length;i++){
-  let q=sky[i],z=q[2]**3,x=(2060+q[0]*2060-(7+z*12)*t+14*sin(.9*t+q[3]*6))%2060-70,y=(q[1]*1240+(17+86*z)*t)%1240-80;
+  let q=sky[i],z=q[2]**3,x=(sw+q[0]*sw-(7+z*12)*t+14*sin(.9*t+q[3]*6))%sw-70-padX,y=(sh+q[1]*sh+(17+86*z)*t)%sh-80-padY;
   x+=(x-cx)*d*(.1+.45*q[4]);y+=(y-540)*d*(.1+.45*q[4]);
   let b=(.22+q[5]**2*1.65)*(.79+.35*sin(q[6]*27+t*(2+3*q[7]))),s=(.57+1.25*z+q[3]*.47)*(1+.6*d);
   if(i<50)dot(x,y,4+z*13,.064*b,.038*b,.12*b);
@@ -402,7 +434,8 @@ function bursts(t){
 function flakes(t,d){
  for(let q of snow){
   const s=13+23*q[2],a=t*(q[4]-.5)*1.6+q[1]*112;
-  let x=q[0]*2050-65+32*sin(q[3]*7+t*.75)-9*t,y=(q[1]*1260+t*(49+57*q[2]))%1260-90;
+  let x=q[0]*(viewW+130)-65-padX+32*sin(q[3]*7+t*.75)-9*t,
+      y=((1+q[1])*(viewH+180)+t*(49+57*q[2]))%(viewH+180)-90-padY;
   x+=(x-cx)*.51*d;y+=(y-540)*.51*d;
   let b=(.36+.25*q[5]+.1*sin(t*2+a))*s/60;
   for(let j=0;j<6;j++){
@@ -458,7 +491,7 @@ function reveal(u){
  stars(t,0);galaxy(t,0,smooth(.69,2.91,u));
  if(ink>0)tree(t,0,ink);
  bursts(t);flakes(t,0);light.paint();
- c.clearRect(0,0,1920,1080);
+ c.clearRect(-padX,-padY,viewW,viewH);
  c.save();
  c.globalCompositeOperation='screen';
  for(let [x,y,r,k] of flares){
@@ -484,7 +517,7 @@ function render(t){
  used=0;flares.length=0;
  const d=1-exp(-max(0,t-12.895)*4.38);
  stars(t,d);galaxy(t,d);tree(t,d);bursts(t);flakes(t,d);light.paint();
- c.clearRect(0,0,1920,1080);
+ c.clearRect(-padX,-padY,viewW,viewH);
  c.globalCompositeOperation='screen';
  c.fillStyle='#fff3ff';
  for(let [x,y,r,k] of flares){
@@ -566,7 +599,8 @@ function heart(x,y,size){
  c.save();c.translate(x,y);c.scale(size,size);c.shadowColor='#ff7c9c';c.shadowBlur=8;paint(love,'#ffa8b3',0);line(love,'#ff5e6a',1.5);ellipse(-7,-4,1.72,1.72,'#fff1e2');c.restore()
 }
 function dogs(t){
- const end=smooth(13.47,14.03,t),mid=111+1719*min(1,t/(847/60)),beat=tau*(1.23*t-.015*sin(4*t));
+ c.save();c.translate(0,padY-footroom);
+ const end=smooth(13.47,14.03,t),mid=111-padX+(1719+2*padX)*min(1,t/(847/60)),beat=tau*(1.23*t-.015*sin(4*t));
  const swaps=[2.58,5.72,8.93,11.98],idx=swaps.reduce((best,v,i)=>abs(t-v)<abs(t-swaps[best])?i:best,0);
  const dt=t-swaps[idx],flip=idx%2===0?1:-1,overlap=smooth(-.415,.415,dt);
  const pat=max(...[1.19,4.21,7.26,10.41,13.17].map(v=>exp(-(((t-v)/.325)**2))));
@@ -581,7 +615,7 @@ function dogs(t){
  for(let when of [1.17,4.23,7.25,10.42,13.15]){
   const k=t-when;heart(mid-42*k,937-77*k,.65*smooth(-.08,.08,k)*(1-smooth(.21,.55,k)))
  }
- heart(mid,934-14*end,smooth(13.55,13.95,t))
+ heart(mid,934-14*end,smooth(13.55,13.95,t));c.restore()
 }
 
 // The gift is drawn with SVG paths. Sparkles and the opening burst are generated live.
@@ -794,7 +828,7 @@ function borderSky(){
 }
 const windowStars=data(1300,6);
 function start(){
- borderSky();window.addEventListener('resize',borderSky);
+ fitStage();borderSky();
  const scene=welcomeScene(),box=$('screen'),stage=$('stage'),sound=$('sound'),toggle=$('toggle'),full=$('full'),seek=$('seek'),music=$('music');
  stage.style.background='radial-gradient(ellipse 60% 85% at 52% 66%,#150d24,#080511)';
  let state='ready',paused=false,quiet=false,at=0,anchor=performance.now(),timer,previous=-1,hidden=document.hidden;
@@ -897,7 +931,15 @@ function start(){
  seek.oninput=()=>{if(state==='show')jump(duration*seek.value/10000)};seek.onpointerup=()=>seek.blur();
  screenLayer.addEventListener('webglcontextlost',e=>e.preventDefault());
  screenLayer.addEventListener('webglcontextrestored',()=>location.reload());
- window.addEventListener('resize',()=>{if(state!=='show'){scene.size();if(!scene.reduce)scene.draw(introTime,state==='opening'?introTime-openedAt:-1)}});
+ function resized(){
+  fitStage();borderSky();
+  if(state==='show'){draw();return}
+  scene.size();
+  if(state==='ready'||scene.reduce||introTime-openedAt<.4)draw(0);
+  if(!scene.reduce||state==='ready')scene.draw(introTime,state==='opening'?introTime-openedAt:-1)
+ }
+ window.addEventListener('resize',resized);
+ document.addEventListener('fullscreenchange',resized);
  update();prepareGift();requestAnimationFrame(tick)
 }
 
